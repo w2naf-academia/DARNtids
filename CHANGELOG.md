@@ -30,6 +30,11 @@ major version is `0`, breaking changes increment the **minor** version.
 
 ### Fixed
 
+- `run_single_event.py` no longer aborts a parallel run when two workers start at once in a
+  fresh work directory. It checked for the `log` directory and then created it, so the second
+  worker raised `FileExistsError`, exited 1, and `multiprocessing.Pool.map` stopped the whole
+  run after its first pass, with no spectra, index or classification written. Directory
+  creation in that path, and in `more_music.py`, now uses `os.makedirs(..., exist_ok=True)`.
 - **BEHAVIOUR CHANGE**: `darntids.classify.load_data_dict()` now interpolates each window's
   spectrum onto the common frequency grid from that window's **own** native `freqVec`,
   rather than from the outer join of every loaded window's grid ([#6]).
