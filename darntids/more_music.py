@@ -159,8 +159,7 @@ def generate_initial_param_file(event,data_path='music_data/music',clear_init_pa
     if clear_init_params_dir:
         shutil.rmtree(init_params_dir,ignore_errors=False)
 
-    if not os.path.exists(init_params_dir):
-        os.makedirs(init_params_dir)
+    os.makedirs(init_params_dir, exist_ok=True)
 
     radar   = event.get('radar')
     sTime   = event.get('sTime')
@@ -378,7 +377,7 @@ def auto_range(radar,sTime,eTime,dataObj,bad_range_km=500,
 
     if plot:
         # Make some plots. #############################################################
-        if not os.path.exists(output_dir): os.makedirs(output_dir)
+        os.makedirs(output_dir, exist_ok=True)
 
         file_name   = '.'.join([radar,sTime.strftime('%Y%m%d.%H%M'),eTime.strftime('%Y%m%d.%H%M'),'rangeDist','png'])
 

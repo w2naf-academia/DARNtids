@@ -29,8 +29,9 @@ print(init_param_file)
 
 # Set up logging.
 log_dir = 'log'
-if not os.path.exists(log_dir):
-    os.makedirs(log_dir)
+# exist_ok: the pool starts many of these at once in a fresh work directory,
+# and a check-then-create races; the loser used to exit 1 and abort the run.
+os.makedirs(log_dir, exist_ok=True)
 log_path = os.path.join(log_dir,os.path.basename(init_param_file)+'.log')
 with open(log_path,'w') as fl:
     fl.write('{!s}: Processing {!s}\n'.format(datetime.datetime.now(),init_param_file))
