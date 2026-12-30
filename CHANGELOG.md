@@ -10,6 +10,13 @@ major version is `0`, breaking changes increment the **minor** version.
 
 ### Added
 
+- **`channel` option for `run_music()` and `create_music_obj()`.** Passed to
+  `pyDARNmusic.load_fitacf()` (which gains the same argument), it reads one channel's files plus
+  files with no channel letter, and is recorded in the window's runfile and in the
+  `musicArray` metadata. The default, `None`, reads every channel as before, so existing runs
+  are unchanged. Radars that write one file per channel on different frequencies (PGR and SAS
+  from 2019 in VT's FITACF3 delivery) were otherwise merged into one time series.
+
 - `fit_sfx` is now a parameter of `darntids.more_music.run_music()` and is passed through
   `create_music_obj()` to `pyDARNmusic.load_fitacf()`. It names both the directory level and
   the file extension the loader globs for:
