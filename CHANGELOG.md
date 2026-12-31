@@ -10,6 +10,28 @@ major version is `0`, breaking changes increment the **minor** version.
 
 ### Added
 
+- **Version 2.0 of the MSTID index, opt-in** (`darntids.index_v2`; new `run_music()` parameters,
+  all defaulting to version 1.0 behavior). Decisions by N. A. Frissell, 2026-12-31
+  (w2naf-academia/MSTID-Climatology-Paper-2026-Project#51):
+  - `stream_select={...}`: per window, records are loaded channel by channel and split into
+    frequency groups; a group is usable if its sweeps cover at least 75% of the radar's beams,
+    a sweep takes at most 120 s (5 s tolerance), there are enough sweeps to cover 75% of the
+    window, and (optionally) its range-gate geometry matches. The usable group closest to the
+    radar's reference band is kept, records within 0.5 MHz of its median frequency only. Windows
+    with no usable group are rejected with `No compatible mode.` (Mongo `no_compatible_mode`,
+    reject message `No Compatible Mode`). The choice and every candidate are stored as JSON in
+    DS000 metadata `stream_selection` and under the Mongo document's `v2` field.
+  - `band_limit='freq_weight'`, `detrend_order=2`: the window is loaded without filter padding;
+    each cell is detrended with a polynomial, Hann-tapered, zero-padded and transformed, and the
+    amplitude spectrum is weighted by |H(f)| of the version 1.0 FIR. The frequency axis is the
+    exact FFT axis (version 1.0 labeled the zero-frequency bin +2.28e-5 Hz).
+  - `gate_band=(lo, hi)`: a fixed gate band for the whole run, clipped to the gates each window
+    holds; `auto_range()` is still computed and recorded (`v2.auto_range_limits`, with ground-
+    scatter counts within that box in `v2.auto_range_gs`) but not applied.
+  - `thin_storage=True`: the HDF5 file keeps DS000, DS001, the `nan_to_num` stage and the final
+    spectrum (`active`) only.
+  - Tests: `tests/test_index_v2.py`.
+
 - **`run_music(..., tfreq_range=(low, high))`** and the same argument on `create_music_obj()`
   pass a transmit-frequency range (kHz) to `pyDARNmusic.load_fitacf()`, so only records inside it
   are used; recorded in the run parameters. For modes that alternate frequencies inside one file.

@@ -432,6 +432,10 @@ def classify_none_events(mstid_list,db_name='mstid',mongo_port=27017,
                 reject_message.append('No Data')
                 good    = False
 
+        if item.get('no_compatible_mode'):
+            reject_message.append('No Compatible Mode')
+            good    = False
+
         if 'good_period' in item:
             if not item['good_period']:
                 bad_period += 1

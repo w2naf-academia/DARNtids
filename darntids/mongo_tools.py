@@ -310,7 +310,7 @@ def dataObj_update_mongoDb(radar,sTime,eTime,dataObj,
     _id = item['_id']
 
     # Delete certain loaded information so we can start fresh.
-    delete_list  = ['no_data','good_period','signals','total_spec','dom_spec','prm']
+    delete_list  = ['no_data','no_compatible_mode','good_period','signals','total_spec','dom_spec','prm']
     delete_list += ['orig_rti_cnt', 'orig_rti_possible', 'orig_rti_fraction', 
                     'orig_rti_mean', 'orig_rti_median', 'orig_rti_std']
 
@@ -327,6 +327,9 @@ def dataObj_update_mongoDb(radar,sTime,eTime,dataObj,
     if hasattr(dataObj,'messages'):
         if 'No data for this time period.' in dataObj.messages:
             status      = db[mstid_list].update_one({'_id':_id},{'$set': {'no_data':True} })
+            good_period = False
+        if 'No compatible mode.' in dataObj.messages:
+            status      = db[mstid_list].update_one({'_id':_id},{'$set': {'no_compatible_mode':True} })
             good_period = False
 
     # Check the data quailty with basic check. #####################################
@@ -623,3 +626,30 @@ def get_mstid_days(sDate=None,eDate=None,
     mstid_list  = [x.to_datetime() for x in df_score.index[tf]]
 
     return mstid_list, quiet_list
+
+
+def update_v2_fields(radar,sTime,eTime,dataObj,run_params,mstid_list,db_name='mstid',mongo_port=27017):
+    """Store the version 2.0 bookkeeping for one window under the document's 'v2' field.
+
+    v2.stream_selection   the chosen channel, frequency group, control program and every
+                          candidate group with its verdict (darntids.index_v2.select_stream)
+    v2.gate_band          the fixed gate band the arrays were limited to
+    v2.auto_range_limits  what auto_range() would have chosen (recorded, not applied)
+    v2.auto_range_gs      orig_rti counts within the auto_range box, so version 1.0's
+                          coverage and acceptance can be recomputed for that box
+    v2.band_limit, v2.detrend_order   the spectral method
+    """
+    import json
+    from darntids import index_v2
+    v2 = dict(band_limit=run_params.get('band_limit'), detrend_order=run_params.get('detrend_order'),
+              gate_band=run_params.get('gate_band'), auto_range_limits=run_params.get('auto_range_limits'))
+    sel = getattr(dataObj, 'stream_selection_json', None)
+    v2['stream_selection'] = json.loads(sel) if sel else None
+    arl = run_params.get('auto_range_limits')
+    if arl is not None and hasattr(dataObj, 'DS000_originalFit'):
+        v2['auto_range_gs'] = index_v2.gs_counts(dataObj, sTime, eTime, arl)
+    mongo = pymongo.MongoClient(port=mongo_port)
+    db    = mongo[db_name]
+    db[mstid_list].update_one({'radar':radar,'sDatetime':sTime,'fDatetime':eTime},
+                              {'$set': {'v2': index_v2.to_jsonable(v2)}}, upsert=True)
+    mongo.close()
