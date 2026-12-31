@@ -286,3 +286,17 @@ def to_jsonable(obj):
     if isinstance(obj, float) and not np.isfinite(obj):
         return None
     return obj
+
+
+def box_terminator_fraction(dataObj, sTime, eTime, gate_limits):
+    """Share of (time, beam, gate) samples in darkness within given inclusive gate limits, over
+    the active dataset, timed as mongo_tools.dataObj_update_mongoDb() times terminator_fraction
+    (strictly inside the window). None if the active dataset carries no terminator."""
+    cur = getattr(dataObj, 'active', None)
+    if cur is None or not hasattr(cur, 'terminator'):
+        return None
+    gates = np.asarray(cur.fov['gates'])
+    gsel = np.logical_and(gates >= gate_limits[0], gates <= gate_limits[1])
+    tsel = np.logical_and(cur.time > sTime, cur.time < eTime)
+    term = np.asarray(cur.terminator)[tsel][:, :, gsel]
+    return float(term.mean()) if term.size else None
