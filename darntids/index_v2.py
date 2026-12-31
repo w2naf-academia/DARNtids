@@ -1,0 +1,288 @@
+"""Version 2.0 of the SuperDARN MSTID index: the pieces that differ from version 1.0.
+
+Decisions by N. A. Frissell, 31 December 2026 (orchestrator issue #51; recorded in
+lws_hemispheres ``mode_catalog/README.md`` and ``index_revision/README.md``):
+
+* **Stream selection.** A window's records are split by channel letter and by frequency group,
+  never merged. A group is usable if its sweeps cover enough of the radar's beams, a sweep is
+  short enough, and there are enough sweeps to fill the window. The usable group closest to the
+  radar's reference band is kept, more sweeps on a tie; records further than ``half_width_kHz``
+  from the group's median frequency are dropped, so the frequency cannot change by more than that
+  within the window. A window with no usable group is rejected ("No compatible mode.").
+* **Band limiting without padding.** Each window is computed from the window alone: polynomial
+  detrend, Hann taper, zero-pad, FFT, and the amplitude spectrum weighted by the response |H(f)|
+  of the 101-tap band-pass filter used by version 1.0, so the band keeps its shape.
+* **Frequencies.** The spectrum's frequency axis is the exact FFT axis, so the zero-frequency
+  bin sits at 0 Hz (version 1.0 labeled it +2.28e-5 Hz and counted it as positive).
+* **Storage.** Only the datasets needed to recompute every downstream choice are kept:
+  the original records (DS000), the limited per-cell series before interpolation (DS001), the
+  time-interpolated, zero-filled series (the ``nan_to_num`` stage) and the final spectrum.
+
+Everything here is used only when ``run_music(band_limit='freq_weight', ...)`` is requested;
+the default keeps version 1.0 exactly.
+"""
+import datetime
+import glob
+import os
+import re
+from collections import Counter
+
+import numpy as np
+from scipy import signal
+
+import pyDARNmusic
+
+NO_COMPATIBLE_MODE = 'No compatible mode.'
+
+DEFAULT_SELECT = dict(
+    ref_band_kHz=None,        # (low, high) reference band; required
+    min_beam_frac=0.75,       # sweep must cover this share of the radar's beams
+    max_sweep_s=120.0,        # longest acceptable nominal sweep
+    sweep_tol_s=5.0,          # measured sweeps run a little long (themisscan: 120.002 s)
+    min_sweep_frac=0.75,      # sweeps x sweep length must cover this share of the window
+    freq_gap_kHz=1000.0,      # frequency groups split where sorted frequencies jump by more
+    min_group_frac=0.05,      # a group needs this share of the window's valid records
+    half_width_kHz=500.0,     # records kept within this distance of the group's median
+    valid_kHz=(8000.0, 20000.0),
+    geometry=None,            # optional (rsep_km, frang_km) the group must match
+)
+
+
+# ------------------------------------------------------------------------------------------
+# Stream selection
+# ------------------------------------------------------------------------------------------
+def channel_letters(radar, sTime, eTime, data_dir, fit_sfx):
+    """Channel letters of the files the loader would read for this window ([] if unlettered)."""
+    letters = set()
+    day = datetime.datetime(sTime.year, sTime.month, sTime.day) - datetime.timedelta(days=1)
+    while day <= eTime:
+        pat = os.path.join(data_dir, day.strftime('%Y'), fit_sfx, radar,
+                           '{}*{}*.{}.bz2'.format(day.strftime('%Y%m%d'), radar, fit_sfx))
+        for p in glob.glob(pat):
+            m = re.search(r'\.{}\.([a-z])\.'.format(re.escape(radar)), os.path.basename(p))
+            if m:
+                letters.add(m.group(1))
+        day += datetime.timedelta(days=1)
+    return sorted(letters)
+
+
+def radar_beams(records):
+    """(number of beams, source): from pydarn's hardware files, else the most beams seen.
+
+    The fallback can only undercount (a window running a few-beam mode would look complete), so
+    its use is reported in the selection record ('n_beams_source')."""
+    stid = int(Counter(r['stid'] for r in records).most_common(1)[0][0])
+    try:
+        import pydarn
+        return int(pydarn.SuperDARNRadars.radars[pydarn.RadarID(stid)].hardware_info.beams), 'pydarn'
+    except Exception:                                         # noqa: BLE001
+        return int(max(r['bmnum'] for r in records)) + 1, 'records'
+
+
+def _rec_time(r):
+    return datetime.datetime(r['time.yr'], r['time.mo'], r['time.dy'], r['time.hr'],
+                             r['time.mt'], r['time.sc'], r['time.us'])
+
+
+def frequency_groups(records, cfg):
+    """Split records into frequency groups; returns a list of (median_kHz, records)."""
+    lo, hi = cfg['valid_kHz']
+    good = [r for r in records if lo <= r['tfreq'] <= hi]
+    if not good:
+        return []
+    good.sort(key=lambda r: r['tfreq'])
+    tf = np.array([r['tfreq'] for r in good], float)
+    cut = np.concatenate([[0], np.cumsum(np.diff(tf) > cfg['freq_gap_kHz'])])
+    groups = []
+    for g in np.unique(cut):
+        recs = [r for r, c in zip(good, cut) if c == g]
+        if len(recs) >= cfg['min_group_frac'] * len(good):
+            recs.sort(key=_rec_time)
+            groups.append((float(np.median([r['tfreq'] for r in recs])), recs))
+    return groups
+
+
+def describe_group(recs):
+    """Sweep cadence, beams per sweep, sweeps, control program and geometry of a record group."""
+    t = np.array([(_rec_time(r) - datetime.datetime(1970, 1, 1)).total_seconds() for r in recs])
+    starts = [i for i, r in enumerate(recs) if abs(r['scan']) == 1]
+    d = dict(n_records=len(recs), cp=int(Counter(int(r['cp']) for r in recs).most_common(1)[0][0]),
+             rsep=int(Counter(r['rsep'] for r in recs).most_common(1)[0][0]),
+             frang=int(Counter(r['frang'] for r in recs).most_common(1)[0][0]),
+             n_sweeps=0, sweep_s=np.nan, beams_per_sweep=0.0)
+    if len(starts) >= 2:
+        d['n_sweeps'] = len(starts) - 1
+        d['sweep_s'] = float(np.median(np.diff(t[starts])))
+        d['beams_per_sweep'] = float(np.median(
+            [len({recs[j]['bmnum'] for j in range(a, b)}) for a, b in zip(starts[:-1], starts[1:])]))
+    return d
+
+
+def compatible(desc, n_beams, window_s, cfg):
+    """(usable, reason) for one group under the version 2.0 compatibility test."""
+    if desc['n_sweeps'] < 1 or not np.isfinite(desc['sweep_s']) or desc['sweep_s'] <= 0:
+        return False, 'no complete sweeps'
+    if desc['beams_per_sweep'] < cfg['min_beam_frac'] * n_beams:
+        return False, 'beams per sweep {:.0f} of {}'.format(desc['beams_per_sweep'], n_beams)
+    if desc['sweep_s'] > cfg['max_sweep_s'] + cfg['sweep_tol_s']:
+        return False, 'sweep {:.0f} s'.format(desc['sweep_s'])
+    if desc['n_sweeps'] * desc['sweep_s'] < cfg['min_sweep_frac'] * window_s:
+        return False, 'sweeps cover {:.0f} of {:.0f} s'.format(desc['n_sweeps'] * desc['sweep_s'], window_s)
+    if cfg['geometry'] is not None and (desc['rsep'], desc['frang']) != tuple(cfg['geometry']):
+        return False, 'geometry rsep {} frang {}'.format(desc['rsep'], desc['frang'])
+    return True, 'ok'
+
+
+def band_distance(f_kHz, band):
+    lo, hi = band
+    return 0.0 if lo <= f_kHz <= hi else float(min(abs(f_kHz - lo), abs(f_kHz - hi)))
+
+
+def select_stream(records_by_channel, sTime, eTime, select):
+    """Choose one channel and frequency group for a window.
+
+    records_by_channel: {letter or None: [records]} for the window (no padding).
+    Returns (records, info). records is [] when no group is usable; info then carries
+    reject=NO_COMPATIBLE_MODE. info always lists every candidate group and its verdict.
+    """
+    cfg = dict(DEFAULT_SELECT, **(select or {}))
+    if cfg['ref_band_kHz'] is None:
+        raise ValueError('stream selection needs ref_band_kHz')
+    allrecs = [r for recs in records_by_channel.values() for r in recs]
+    info = dict(candidates=[], channel=None, freq_kHz=None, cp=None, n_sweeps=None,
+                tfreq_range_kHz=None, reject=None)
+    if not allrecs:
+        info['reject'] = 'No data for this time period.'
+        return [], info
+    n_beams, src = radar_beams(allrecs)
+    info.update(n_beams=n_beams, n_beams_source=src)
+    window_s = (eTime - sTime).total_seconds()
+    best = None
+    for letter, recs in records_by_channel.items():
+        for f_med, grecs in frequency_groups(recs, cfg):
+            desc = describe_group(grecs)
+            ok, why = compatible(desc, n_beams, window_s, cfg)
+            cand = dict(channel=letter, freq_kHz=round(f_med, 1), usable=ok, reason=why,
+                        **{k: (None if isinstance(v, float) and not np.isfinite(v) else v)
+                           for k, v in desc.items()})
+            info['candidates'].append(cand)
+            if ok:
+                key = (band_distance(f_med, cfg['ref_band_kHz']), -desc['n_sweeps'])
+                if best is None or key < best[0]:
+                    best = (key, letter, f_med, grecs, desc)
+    if best is None:
+        info['reject'] = NO_COMPATIBLE_MODE
+        return [], info
+    _, letter, f_med, grecs, desc = best
+    lo, hi = f_med - cfg['half_width_kHz'], f_med + cfg['half_width_kHz']
+    kept = [r for r in records_by_channel[letter] if lo <= r['tfreq'] <= hi]
+    kept.sort(key=_rec_time)
+    info.update(channel=letter, freq_kHz=round(f_med, 1), cp=desc['cp'], n_sweeps=desc['n_sweeps'],
+                tfreq_range_kHz=[round(lo, 1), round(hi, 1)], n_records=len(kept))
+    return kept, info
+
+
+def load_selected(radar, sTime, eTime, data_dir, fit_sfx, select):
+    """Load a window's records channel by channel and select one stream (see select_stream)."""
+    letters = channel_letters(radar, sTime, eTime, data_dir, fit_sfx)
+    by_channel = {}
+    for letter in (letters or [None]):
+        kw = {} if letter is None else {'channel': letter}
+        by_channel[letter] = pyDARNmusic.load_fitacf(radar, sTime, eTime, data_dir=data_dir,
+                                                     fit_sfx=fit_sfx, **kw)
+    return select_stream(by_channel, sTime, eTime, select)
+
+
+# ------------------------------------------------------------------------------------------
+# Spectral processing without padding
+# ------------------------------------------------------------------------------------------
+def fir_response(f_hz, sample_period_s, numtaps=101, cutoff_low=0.0003, cutoff_high=0.0012,
+                 window='blackman'):
+    """|H(f)| of version 1.0's band-pass filter (difference of two low-passes, as in
+    pyDARNmusic.music.filter), evaluated at frequencies f_hz."""
+    fs = 1.0 / sample_period_s
+    lp = lambda c: signal.firwin(int(numtaps), c, window=window, pass_zero=True, scale=True, fs=fs)
+    ir = lp(cutoff_high) - lp(cutoff_low)
+    _, h = signal.freqz(ir, worN=np.abs(np.asarray(f_hz, float)), fs=fs)
+    return np.abs(h)
+
+
+def detrend_poly(dataObj, order=2, dataSet='active', newDataSetName='detrended'):
+    """Remove a least-squares polynomial of the given order from each cell's time series."""
+    cur = pyDARNmusic.getDataSet(dataObj, dataSet)
+    x = cur.data
+    nt = x.shape[0]
+    t = np.arange(nt, dtype=float)
+    flat = x.reshape(nt, -1)
+    coef = np.polynomial.polynomial.polyfit(t, flat, int(order))
+    fit = np.polynomial.polynomial.polyval(t, coef).T
+    new = cur.copy(newDataSetName, 'Detrended (polynomial order {})'.format(order))
+    new.data = (flat - fit).reshape(x.shape)
+    new.setActive()
+    return new
+
+
+def exact_frequencies(dataObj):
+    """Replace the active spectrum's frequency axis with the exact fftshift(fftfreq) axis."""
+    cur = dataObj.active
+    n = cur.spectrum.shape[0]
+    cur.freqVec = np.fft.fftshift(np.fft.fftfreq(n, cur.samplePeriod()))
+    return cur.freqVec
+
+
+def weight_spectrum(dataObj, numtaps=101, cutoff_low=0.0003, cutoff_high=0.0012):
+    """Multiply the active spectrum by |H(f)| of version 1.0's band-pass filter."""
+    cur = dataObj.active
+    w = fir_response(cur.freqVec, cur.samplePeriod(), numtaps, cutoff_low, cutoff_high)
+    cur.spectrum = (cur.spectrum * w.reshape((-1, 1, 1))).astype(cur.spectrum.dtype)
+    cur.metadata['spectrum_weight'] = 'abs(H(f)) of FIR numtaps={} cutoff=[{}, {}] Hz'.format(
+        int(numtaps), cutoff_low, cutoff_high)
+    return w
+
+
+# ------------------------------------------------------------------------------------------
+# Storage and bookkeeping
+# ------------------------------------------------------------------------------------------
+KEEP_PREFIXES = ('DS000_', 'DS001_')
+KEEP_SUFFIXES = ('_nan_to_num',)
+
+
+def thin_datasets(dataObj):
+    """Delete recomputable intermediate datasets before saving; returns the names removed.
+
+    The final dataset stays reachable as dataObj.active, which saveMusicArrayToHDF5 writes as
+    the 'active' group, so its DS### copy is dropped too (it would be written twice)."""
+    removed = []
+    for name in [n for n in dir(dataObj) if re.match(r'DS\d{3}_', n)]:
+        if name.startswith(KEEP_PREFIXES) or name.endswith(KEEP_SUFFIXES):
+            continue
+        delattr(dataObj, name)
+        removed.append(name)
+    return removed
+
+
+def gs_counts(dataObj, sTime, eTime, gate_limits):
+    """orig_rti counts (as more_music.get_orig_rti_info) for DS000 within given gate limits,
+    all beams. gate_limits are inclusive (lo, hi) gate numbers."""
+    cur = dataObj.DS000_originalFit
+    gates = np.asarray(cur.fov['gates'])
+    tsel = np.logical_and(cur.time >= sTime, cur.time < eTime)
+    gsel = np.logical_and(gates >= gate_limits[0], gates <= gate_limits[1])
+    arr = cur.data[tsel][:, :, gsel]
+    cnt = int(np.isfinite(arr).sum())
+    possible = int(arr.size)
+    return dict(cnt=cnt, possible=possible, fraction=(cnt / possible if possible else np.nan),
+                mean=(float(np.nanmean(arr)) if cnt else np.nan))
+
+
+def to_jsonable(obj):
+    """Convert numpy scalars, tuples and datetimes in nested structures for Mongo/JSON."""
+    if isinstance(obj, dict):
+        return {str(k): to_jsonable(v) for k, v in obj.items()}
+    if isinstance(obj, (list, tuple)):
+        return [to_jsonable(v) for v in obj]
+    if isinstance(obj, np.generic):
+        return obj.item()
+    if isinstance(obj, float) and not np.isfinite(obj):
+        return None
+    return obj

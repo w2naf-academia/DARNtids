@@ -23,6 +23,7 @@ import pyDARNmusic
 from pyDARNmusic import music
 
 from darntids import mongo_tools
+from darntids import index_v2
 from .general_lib import prepare_output_dirs
 
 class NumpyEncoder(json.JSONEncoder):
@@ -214,6 +215,7 @@ def create_music_obj(radar, sTime, eTime
         ,gscat              = 1
         ,channel            = None
         ,tfreq_range        = None
+        ,stream_select      = None
         ):
     """
     srcPath:    Path to Saved hdf5 Files
@@ -234,6 +236,11 @@ def create_music_obj(radar, sTime, eTime
                 records whose transmit frequency lies in the range, which separates
                 modes that alternate frequencies inside one file. None (default) keeps
                 every record and is not passed on, so older pyDARNmusic releases still work.
+    stream_select: Version 2.0 stream selection (darntids.index_v2.select_stream). A dict with at
+                least 'ref_band_kHz'. When given, channel and tfreq_range are ignored: the
+                window's records are loaded channel by channel, split into frequency groups,
+                and one usable group is kept. The choice and every candidate are stored as JSON
+                in DS000 metadata['stream_selection']. None (default) keeps version 1.0 loading.
 
     * [**gscat**] (int): Ground scatter flag.
                     0: all backscatter data 
@@ -255,9 +262,14 @@ def create_music_obj(radar, sTime, eTime
 #    myPtr   = pydarn.sdio.radDataOpen(load_sTime,radar,eTime=load_eTime,channel=channel,cp=cp,fileType=fileType,filtered=boxCarFilter)
     if srcPath is None:
 #        myPtr   = pydarn.sdio.radDataOpen(load_sTime,radar,eTime=load_eTime,filtered=fitfilter)
-        extra   = {} if tfreq_range is None else {'tfreq_range': tuple(tfreq_range)}
-        fitacf  = pyDARNmusic.load_fitacf(radar,load_sTime,load_eTime,data_dir=fitacf_dir,fit_sfx=fit_sfx,
-                                          channel=channel,**extra)
+        sel_info = None
+        if stream_select is not None:
+            fitacf, sel_info = index_v2.load_selected(radar,load_sTime,load_eTime,fitacf_dir,fit_sfx,stream_select)
+            channel = sel_info.get('channel')
+        else:
+            extra   = {} if tfreq_range is None else {'tfreq_range': tuple(tfreq_range)}
+            fitacf  = pyDARNmusic.load_fitacf(radar,load_sTime,load_eTime,data_dir=fitacf_dir,fit_sfx=fit_sfx,
+                                              channel=channel,**extra)
     else:
         myPtr = loadMusicArrayFromHDF5(srcPath)
 
@@ -277,10 +289,19 @@ def create_music_obj(radar, sTime, eTime
                                channel=channel if channel is not None else 'all')
     del fitacf
 
+    if srcPath is None and sel_info is not None:
+        if sel_info.get('reject') == index_v2.NO_COMPATIBLE_MODE:
+            dataObj.messages = [index_v2.NO_COMPATIBLE_MODE]
+        if hasattr(dataObj,'DS000_originalFit'):
+            dataObj.DS000_originalFit.metadata['stream_selection'] = json.dumps(index_v2.to_jsonable(sel_info))
+        dataObj.stream_selection_json = json.dumps(index_v2.to_jsonable(sel_info))
+
     bad = False # Innocent until proven guilty.
     if hasattr(dataObj,'messages'):
         if 'No data for this time period.' in dataObj.messages:
             bad = True # At this point, proven guilty.
+        if index_v2.NO_COMPATIBLE_MODE in dataObj.messages:
+            bad = True
 
     if not bad:
         gl = None
@@ -540,6 +561,11 @@ def run_music(radar,sTime,eTime,
     fit_sfx                 = 'fitacf',
     channel                 = None,
     tfreq_range             = None,
+    band_limit              = 'fir',
+    detrend_order           = 1,
+    stream_select           = None,
+    gate_band               = None,
+    thin_storage            = False,
     **kwargs):
 
     """
@@ -564,6 +590,26 @@ def run_music(radar,sTime,eTime,
     tfreq_range: (low, high) transmit-frequency range in kHz, passed through
         create_music_obj() to pyDARNmusic.load_fitacf(); only records inside it are
         used. None (default) keeps every record.
+
+    Version 2.0 of the MSTID index (darntids.index_v2; NAF's decisions of 2026-12-31). Every
+    default below reproduces version 1.0.
+
+    band_limit: 'fir' (default) is version 1.0: load the window plus filter padding, apply the
+        FIR band-pass in time, then trim, detrend, taper, zero-pad and FFT. 'freq_weight' is
+        version 2.0: load the window alone (no padding), detrend with a polynomial of
+        detrend_order, taper, zero-pad, FFT, then weight the amplitude spectrum by |H(f)| of the
+        same FIR (filter_numtaps, filter_cutoff_low/high). The frequency axis is the exact FFT
+        axis.
+    detrend_order: polynomial order of the detrend; 1 is version 1.0's linear detrend. Used
+        only with band_limit='freq_weight' (version 1.0 always detrends linearly).
+    stream_select: dict for darntids.index_v2.select_stream (needs 'ref_band_kHz'); one channel
+        and frequency group per window; windows with no usable group are rejected with
+        'No compatible mode.' None (default) keeps version 1.0 loading.
+    gate_band: (low, high) inclusive gate numbers kept for the whole run. auto_range() is still
+        computed and recorded (Mongo field v2.auto_range_limits) but not applied, and a small
+        auto_range box no longer rejects the window. None (default) applies auto_range as before.
+    thin_storage: keep only DS000, DS001, the nan_to_num stage and the final spectrum in the HDF5
+        file (darntids.index_v2.thin_datasets).
     """
 
     # Fail loudly on the `boxcar_filter` option removed in darntids 0.2.0. Without this
@@ -579,6 +625,10 @@ def run_music(radar,sTime,eTime,
 
     print(datetime.datetime.now(), 'Processing: ', radar, sTime)
 
+    if band_limit not in ('fir','freq_weight'):
+        raise ValueError("band_limit must be 'fir' or 'freq_weight', got {!r}".format(band_limit))
+    v2 = band_limit == 'freq_weight'
+
     process_level   = ProcessLevel(str(process_level))
     music_path  = get_output_path(radar, sTime, eTime,data_path=data_path,create=True)
     hdf5_path = get_hdf5_name(radar,sTime,eTime,data_path=data_path,getPath=True)
@@ -593,7 +643,7 @@ def run_music(radar,sTime,eTime,
             ,beam_limits                = beam_limits
             ,gate_limits                = gate_limits
             ,interp_resolution          = interp_resolution
-            ,filterNumtaps              = filter_numtaps 
+            ,filterNumtaps              = None if v2 else filter_numtaps
             ,srcPath                    = srcPath
             ,fovModel                   = fovModel
             ,gscat                      = gscat
@@ -601,6 +651,7 @@ def run_music(radar,sTime,eTime,
             ,fit_sfx                    = fit_sfx
             ,channel                    = channel
             ,tfreq_range                = tfreq_range
+            ,stream_select              = stream_select
             )
 #    except:
 #        dataObj = None
@@ -617,6 +668,7 @@ def run_music(radar,sTime,eTime,
             print(messages)
             error_text = []
             error_text.append('No data for this time period.')
+            error_text.append(index_v2.NO_COMPATIBLE_MODE)
             for txt in error_text:
                 if txt in dataObj.messages:
                     reject_messages.append(txt)
@@ -646,7 +698,27 @@ def run_music(radar,sTime,eTime,
     # removed 2026-08-02 to avoid confusion.
 
     # Determine auto-range if called for. ##########################################
-    if auto_range_on and good:
+    auto_range_limits = None
+    if auto_range_on and good and gate_band is not None:
+        # Version 2.0: record auto_range() but keep the fixed gate band.
+        try:
+            auto_range_limits = auto_range(radar,sTime,eTime,dataObj,bad_range_km=bad_range_km)
+        except Exception:
+            auto_range_limits = None
+        # Clip the band to the gates this window's array holds: pyDARNmusic.defineLimits()
+        # silently sets no limits at all when a gate index is out of range.
+        avail = np.asarray(dataObj.DS000_originalFit.fov['gates'])
+        gate_limits = (max(int(gate_band[0]), int(avail.min())), min(int(gate_band[1]), int(avail.max())))
+        if gate_limits[1] - gate_limits[0] < 1:
+            reject_messages.append('Gate band outside the data array.')
+            good = False
+        else:
+            pyDARNmusic.defineLimits(dataObj,gateLimits=gate_limits)
+            if tuple(dataObj.active.metadata.get('gateLimits', ())) != tuple(gate_limits):
+                raise RuntimeError('defineLimits did not apply the gate band {}'.format(gate_limits))
+        dataObj.DS000_originalFit.metadata['auto_range_limits'] = auto_range_limits
+        dataObj.DS000_originalFit.metadata['gate_band_applied'] = gate_limits
+    elif auto_range_on and good:
         try:
             gate_limits = auto_range(radar,sTime,eTime,dataObj,bad_range_km=bad_range_km)
             pyDARNmusic.defineLimits(dataObj,gateLimits=gate_limits)
@@ -700,6 +772,12 @@ def run_music(radar,sTime,eTime,
     run_params['neighborhood']          = neighborhood
     run_params['channel']               = channel
     run_params['tfreq_range']           = None if tfreq_range is None else list(tfreq_range)
+    run_params['band_limit']            = band_limit
+    run_params['detrend_order']         = detrend_order if v2 else 1
+    run_params['stream_select']         = stream_select
+    run_params['gate_band']             = None if gate_band is None else list(gate_band)
+    run_params['auto_range_limits']     = None if auto_range_limits is None else list(auto_range_limits)
+    run_params['thin_storage']          = thin_storage
     runfile = Runfile(radar.lower(), sTime, eTime, run_params,data_path=data_path)
 
     completed_process_level = 'rti'
@@ -710,6 +788,11 @@ def run_music(radar,sTime,eTime,
         if db_name is not None:
             mongo_tools.dataObj_update_mongoDb(radar,sTime,eTime,dataObj,
                     mstid_list,db_name,mongo_port)
+            if v2:
+                mongo_tools.update_v2_fields(radar,sTime,eTime,dataObj,run_params,
+                        mstid_list,db_name,mongo_port)
+        if thin_storage:
+            index_v2.thin_datasets(dataObj)
         saveMusicArrayToHDF5(dataObj, hdf5_path)
         # Mark processing at MUSIC level to prevent trying to process again.
         mark_process_level('music',**run_params)
@@ -729,7 +812,24 @@ def run_music(radar,sTime,eTime,
 
         completed_process_level = 'rti_interp'
 
-    if process_level >= ProcessLevel('fft'):
+    if process_level >= ProcessLevel('fft') and v2:
+        # Version 2.0: no time-domain filter and no padding; band-limit in the frequency domain.
+        index_v2.detrend_poly(dataObj, order=detrend_order)
+        calculate_terminator_for_dataSet(dataObj)
+        if hanning_window_time:
+            pyDARNmusic.windowData(dataObj, dataSet='active')
+        if hanning_window_space:
+            window_beam_gate(dataObj)
+        if zeropad:
+            zeropad_data(dataObj)
+        calculate_terminator_for_dataSet(dataObj)
+        pyDARNmusic.calculateFFT(dataObj)
+        index_v2.exact_frequencies(dataObj)
+        index_v2.weight_spectrum(dataObj, numtaps=filter_numtaps,
+                                 cutoff_low=filter_cutoff_low, cutoff_high=filter_cutoff_high)
+        completed_process_level = 'fft'
+
+    elif process_level >= ProcessLevel('fft'):
         if not filter_numtaps is None:
             filt = music.filter(dataObj, dataSet='active', numtaps=filter_numtaps, cutoff_low=filter_cutoff_low, cutoff_high=filter_cutoff_high)
 
@@ -776,15 +876,20 @@ def run_music(radar,sTime,eTime,
         sigs_to_txt(dataObj,music_path)
         completed_process_level = 'music'
 
-    # Save the data file. ##########################################################  
-    saveMusicArrayToHDF5(dataObj, hdf5_path)
-
-    mark_process_level(completed_process_level,**run_params)
-
     # Update mongoDb. ############################################################## 
     if db_name is not None:
         mongo_tools.dataObj_update_mongoDb(radar,sTime,eTime,dataObj,
                 mstid_list,db_name,mongo_port)
+        if v2:
+            mongo_tools.update_v2_fields(radar,sTime,eTime,dataObj,run_params,
+                    mstid_list,db_name,mongo_port)
+
+    # Save the data file. ##########################################################  
+    if thin_storage:
+        index_v2.thin_datasets(dataObj)
+    saveMusicArrayToHDF5(dataObj, hdf5_path)
+
+    mark_process_level(completed_process_level,**run_params)
 
     # Run MUSIC and Plotting Code ##################################################
     if make_plots:
