@@ -10,6 +10,11 @@ major version is `0`, breaking changes increment the **minor** version.
 
 ### Added
 
+- **`run_music(..., tfreq_range=(low, high))`** and the same argument on `create_music_obj()`
+  pass a transmit-frequency range (kHz) to `pyDARNmusic.load_fitacf()`, so only records inside it
+  are used; recorded in the run parameters. For modes that alternate frequencies inside one file.
+  Unset by default, and not passed on when unset, so older pyDARNmusic releases still work.
+
 - **`channel` option for `run_music()` and `create_music_obj()`.** Passed to
   `pyDARNmusic.load_fitacf()` (which gains the same argument), it reads one channel's files plus
   files with no channel letter, and is recorded in the window's runfile and in the
