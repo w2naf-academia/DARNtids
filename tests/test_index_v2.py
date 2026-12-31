@@ -171,3 +171,22 @@ def test_box_terminator_fraction_uses_only_the_box():
     assert v2.box_terminator_fraction(o, S, E, (10, 20)) == 0.0
     assert v2.box_terminator_fraction(o, S, E, (25, 29)) == 1.0
     assert v2.box_terminator_fraction(A(), S, E, (10, 20)) is None
+
+
+def test_duplicated_records_and_odd_scan_flags_do_not_fool_sweep_detection():
+    recs = records(12800, beams=16, sweep_s=60)
+    dup = []
+    for r in recs:
+        r = dict(r, scan=1 if r['bmnum'] in (0, 4) else 0)   # flag at two beams per sweep
+        dup += [r, dict(r, **{'time.us': 3000})]              # every record twice, 3 ms apart
+    _, info = v2.select_stream({None: dup}, S, E, {'ref_band_kHz': (12300, 13300)})
+    assert info['reject'] is None
+    c = info['candidates'][0]
+    assert c['beams_per_sweep'] == 16 and abs(c['sweep_s'] - 60) < 1
+
+
+def test_camping_beam_does_not_hide_the_scan():
+    recs = records(10600, beams=16, sweep_s=60)
+    extra = [dict(r, bmnum=7) for r in recs[::4]]             # beam 7 sampled far more often
+    _, info = v2.select_stream({None: recs + extra}, S, E, {'ref_band_kHz': BAND})
+    assert info['candidates'][0]['beams_per_sweep'] == 16

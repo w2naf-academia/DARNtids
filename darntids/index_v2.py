@@ -103,18 +103,36 @@ def frequency_groups(records, cfg):
 
 
 def describe_group(recs):
-    """Sweep cadence, beams per sweep, sweeps, control program and geometry of a record group."""
-    t = np.array([(_rec_time(r) - datetime.datetime(1970, 1, 1)).total_seconds() for r in recs])
-    starts = [i for i, r in enumerate(recs) if abs(r['scan']) == 1]
+    """Sweep cadence, beams per sweep, sweeps, control program and geometry of a record group.
+
+    Measured from each beam's revisit interval, not from the records' scan flag: some files
+    repeat every record and set the flag at more than one beam per sweep (KAP, September and
+    October 2022), which a flag-based count reads as one-beam, zero-second sweeps. Records are
+    first reduced to one per (beam, time to the second). A beam counts as swept if it holds at least half as
+    many records as the median beam, so a camping beam sampled far more often (themisscan) neither
+    hides the scan nor counts twice, and a beam visited only briefly is not counted. sweep_s is the median over swept beams of their median
+    revisit interval; n_sweeps the median number of records per swept beam.
+    """
     d = dict(n_records=len(recs), cp=int(Counter(int(r['cp']) for r in recs).most_common(1)[0][0]),
              rsep=int(Counter(r['rsep'] for r in recs).most_common(1)[0][0]),
              frang=int(Counter(r['frang'] for r in recs).most_common(1)[0][0]),
              n_sweeps=0, sweep_s=np.nan, beams_per_sweep=0.0)
-    if len(starts) >= 2:
-        d['n_sweeps'] = len(starts) - 1
-        d['sweep_s'] = float(np.median(np.diff(t[starts])))
-        d['beams_per_sweep'] = float(np.median(
-            [len({recs[j]['bmnum'] for j in range(a, b)}) for a, b in zip(starts[:-1], starts[1:])]))
+    times = {}
+    for r in recs:
+        # Rounded to the second: repeated records can differ by microseconds (KAP 2022).
+        times.setdefault(int(r['bmnum']), set()).add(
+            round((_rec_time(r) - datetime.datetime(1970, 1, 1)).total_seconds()))
+    counts = {b: len(t) for b, t in times.items()}
+    if not counts:
+        return d
+    typical = float(np.median(list(counts.values())))
+    swept = [b for b, n in counts.items() if n >= 0.5 * typical and n >= 2]
+    if not swept:
+        return d
+    revisit = [float(np.median(np.diff(sorted(times[b])))) for b in swept]
+    d['sweep_s'] = float(np.median(revisit))
+    d['n_sweeps'] = int(np.median([counts[b] for b in swept]))
+    d['beams_per_sweep'] = float(len(swept))
     return d
 
 
