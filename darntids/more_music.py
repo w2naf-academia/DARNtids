@@ -212,6 +212,8 @@ def create_music_obj(radar, sTime, eTime
         ,fit_sfx            = 'fitacf'
         ,fovModel           = 'GS'
         ,gscat              = 1
+        ,channel            = None
+        ,tfreq_range        = None
         ):
     """
     srcPath:    Path to Saved hdf5 Files
@@ -223,6 +225,15 @@ def create_music_obj(radar, sTime, eTime
                 despeckled trees follow the same convention, because a
                 fitexfilter output named *.fitexfilter.<fit_sfx>.bz2 still
                 matches the glob.
+    channel:    Which channel's files to read, passed to pyDARNmusic.load_fitacf().
+                One lowercase letter (e.g. 'a') reads that channel plus files with no
+                channel letter. None (default) reads every channel and concatenates
+                their records, as before this parameter existed; for radars that run
+                channels on different frequencies that mixes them in one series.
+    tfreq_range: (low, high) in kHz, passed to pyDARNmusic.load_fitacf(): keep only
+                records whose transmit frequency lies in the range, which separates
+                modes that alternate frequencies inside one file. None (default) keeps
+                every record and is not passed on, so older pyDARNmusic releases still work.
 
     * [**gscat**] (int): Ground scatter flag.
                     0: all backscatter data 
@@ -244,7 +255,9 @@ def create_music_obj(radar, sTime, eTime
 #    myPtr   = pydarn.sdio.radDataOpen(load_sTime,radar,eTime=load_eTime,channel=channel,cp=cp,fileType=fileType,filtered=boxCarFilter)
     if srcPath is None:
 #        myPtr   = pydarn.sdio.radDataOpen(load_sTime,radar,eTime=load_eTime,filtered=fitfilter)
-        fitacf  = pyDARNmusic.load_fitacf(radar,load_sTime,load_eTime,data_dir=fitacf_dir,fit_sfx=fit_sfx)
+        extra   = {} if tfreq_range is None else {'tfreq_range': tuple(tfreq_range)}
+        fitacf  = pyDARNmusic.load_fitacf(radar,load_sTime,load_eTime,data_dir=fitacf_dir,fit_sfx=fit_sfx,
+                                          channel=channel,**extra)
     else:
         myPtr = loadMusicArrayFromHDF5(srcPath)
 
@@ -260,7 +273,8 @@ def create_music_obj(radar, sTime, eTime
         myPtr.eTime         = load_eTime
         myPtr.scan_index    = np.min(scan_inxs)
 
-    dataObj = music.musicArray(fitacf,fovModel=fovModel,gscat=gscat)
+    dataObj = music.musicArray(fitacf,fovModel=fovModel,gscat=gscat,
+                               channel=channel if channel is not None else 'all')
     del fitacf
 
     bad = False # Innocent until proven guilty.
@@ -524,6 +538,8 @@ def run_music(radar,sTime,eTime,
     srcPath                 = None,
     fitacf_dir              = '/sd-data',
     fit_sfx                 = 'fitacf',
+    channel                 = None,
+    tfreq_range             = None,
     **kwargs):
 
     """
@@ -539,6 +555,15 @@ def run_music(radar,sTime,eTime,
         Before this parameter existed, load_fitacf() was called without it and
         fell back to its own 'fitacf' default, so a caller that set fit_sfx in
         its run dictionary was silently ignored and read the FITACF 2.5 tree.
+
+    channel: Which channel's files to read, passed through create_music_obj() to
+        pyDARNmusic.load_fitacf(). One lowercase letter (e.g. 'a') reads that channel
+        plus files with no channel letter. None (default) reads every channel, the
+        behavior of every run before this parameter existed.
+
+    tfreq_range: (low, high) transmit-frequency range in kHz, passed through
+        create_music_obj() to pyDARNmusic.load_fitacf(); only records inside it are
+        used. None (default) keeps every record.
     """
 
     # Fail loudly on the `boxcar_filter` option removed in darntids 0.2.0. Without this
@@ -574,6 +599,8 @@ def run_music(radar,sTime,eTime,
             ,gscat                      = gscat
             ,fitacf_dir                 = fitacf_dir
             ,fit_sfx                    = fit_sfx
+            ,channel                    = channel
+            ,tfreq_range                = tfreq_range
             )
 #    except:
 #        dataObj = None
@@ -671,6 +698,8 @@ def run_music(radar,sTime,eTime,
     run_params['ky_max']                = ky_max
     run_params['autodetect_threshold']  = autodetect_threshold
     run_params['neighborhood']          = neighborhood
+    run_params['channel']               = channel
+    run_params['tfreq_range']           = None if tfreq_range is None else list(tfreq_range)
     runfile = Runfile(radar.lower(), sTime, eTime, run_params,data_path=data_path)
 
     completed_process_level = 'rti'
