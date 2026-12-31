@@ -156,3 +156,18 @@ def test_nominal_120_s_sweeps_are_compatible():
     by = {None: records(11000, beams=20, sweep_s=120.002)}
     _, info = v2.select_stream(by, S, E, {'ref_band_kHz': BAND})
     assert info['reject'] is None
+
+
+def test_box_terminator_fraction_uses_only_the_box():
+    class A:
+        pass
+    o = A(); o.active = A()
+    t0 = S
+    o.active.time = np.array([t0 + datetime.timedelta(minutes=m) for m in range(0, 121)])
+    o.active.fov = {'gates': np.arange(10, 30)}
+    term = np.zeros((121, 2, 20), bool)
+    term[:, :, 15:] = True                       # gates 25-29 dark
+    o.active.terminator = term
+    assert v2.box_terminator_fraction(o, S, E, (10, 20)) == 0.0
+    assert v2.box_terminator_fraction(o, S, E, (25, 29)) == 1.0
+    assert v2.box_terminator_fraction(A(), S, E, (10, 20)) is None

@@ -31,6 +31,9 @@ major version is `0`, breaking changes increment the **minor** version.
   - `thin_storage=True`: the HDF5 file keeps DS000, DS001, the `nan_to_num` stage and the final
     spectrum (`active`) only.
   - Tests: `tests/test_index_v2.py`.
+  - Mongo `v2.auto_range_terminator_fraction`: darkness within the `auto_range` box, so version
+    1.0's daylight criterion can be applied to that box afterwards (`terminator_fraction` itself
+    covers the whole gate band).
 
 - **`run_music(..., tfreq_range=(low, high))`** and the same argument on `create_music_obj()`
   pass a transmit-frequency range (kHz) to `pyDARNmusic.load_fitacf()`, so only records inside it

@@ -637,6 +637,8 @@ def update_v2_fields(radar,sTime,eTime,dataObj,run_params,mstid_list,db_name='ms
     v2.auto_range_limits  what auto_range() would have chosen (recorded, not applied)
     v2.auto_range_gs      orig_rti counts within the auto_range box, so version 1.0's
                           coverage and acceptance can be recomputed for that box
+    v2.auto_range_terminator_fraction   darkness within that box (terminator_fraction
+                          itself is computed over the whole gate band)
     v2.band_limit, v2.detrend_order   the spectral method
     """
     import json
@@ -648,6 +650,8 @@ def update_v2_fields(radar,sTime,eTime,dataObj,run_params,mstid_list,db_name='ms
     arl = run_params.get('auto_range_limits')
     if arl is not None and hasattr(dataObj, 'DS000_originalFit'):
         v2['auto_range_gs'] = index_v2.gs_counts(dataObj, sTime, eTime, arl)
+        # Daylight within the auto_range box: terminator_fraction itself is over the gate band.
+        v2['auto_range_terminator_fraction'] = index_v2.box_terminator_fraction(dataObj, sTime, eTime, arl)
     mongo = pymongo.MongoClient(port=mongo_port)
     db    = mongo[db_name]
     db[mstid_list].update_one({'radar':radar,'sDatetime':sTime,'fDatetime':eTime},
