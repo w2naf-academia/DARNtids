@@ -190,3 +190,13 @@ def test_camping_beam_does_not_hide_the_scan():
     extra = [dict(r, bmnum=7) for r in recs[::4]]             # beam 7 sampled far more often
     _, info = v2.select_stream({None: recs + extra}, S, E, {'ref_band_kHz': BAND})
     assert info['candidates'][0]['beams_per_sweep'] == 16
+
+
+def test_one_record_per_beam_and_second_is_kept():
+    recs = records(12800, beams=16, sweep_s=60)
+    dup = []
+    for r in recs:
+        dup += [r, dict(r, tfreq=12900, **{'time.us': r['time.us'] + 200000})]   # 0.2 s later
+    kept, info = v2.select_stream({None: dup}, S, E, {'ref_band_kHz': (12300, 13300)})
+    assert len(kept) == len(recs) and all(k['tfreq'] == 12800 for k in kept)
+    assert info['n_duplicates_dropped'] == len(recs) and info['dup_frac'] == 0.5

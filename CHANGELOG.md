@@ -35,6 +35,14 @@ major version is `0`, breaking changes increment the **minor** version.
     reduced to one per beam and second), not from the records' scan flag, which some files set
     at more than one beam per sweep while repeating every record (KAP, September and October
     2022: read as one-beam, zero-second sweeps and rejected).
+  - The gate band starts, per window, at the first gate whose ground-scatter-mapped range is
+    finite on every beam; a band that still cannot be applied rejects the window (`Gate band
+    could not be applied.`) instead of raising, which had ended the whole worker pool (BKS
+    2025-04-04, FHE 2010-05-01: NaN mapped range at gate 9).
+  - One record per beam and second is kept (the first); the number dropped is recorded as
+    `n_duplicates_dropped` and `dup_frac` in the selection record. Some files hold two records per
+    beam a fraction of a second apart (KAP in September 2013, 2020 and 2022), which otherwise
+    interleave into a jagged series (NAF's decision, 2027-01-01).
   - Mongo `v2.auto_range_terminator_fraction`: darkness within the `auto_range` box, so version
     1.0's daylight criterion can be applied to that box afterwards (`terminator_fraction` itself
     covers the whole gate band).

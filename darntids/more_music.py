@@ -707,15 +707,24 @@ def run_music(radar,sTime,eTime,
             auto_range_limits = None
         # Clip the band to the gates this window's array holds: pyDARNmusic.defineLimits()
         # silently sets no limits at all when a gate index is out of range.
+        # Also start the band at the first gate whose ground-scatter-mapped range is finite on
+        # every beam: near gates can have no mapped range (NaN), which makes defineLimits fail
+        # (version 1.0 rejected such boxes as 'auto_range() returned NaN ranges').
         avail = np.asarray(dataObj.DS000_originalFit.fov['gates'])
-        gate_limits = (max(int(gate_band[0]), int(avail.min())), min(int(gate_band[1]), int(avail.max())))
+        srange = np.asarray(dataObj.DS000_originalFit.fov['slantRCenter'])
+        finite_gates = avail[np.all(np.isfinite(srange[:, :len(avail)]), axis=0)]
+        lo_ok = int(finite_gates.min()) if finite_gates.size else int(avail.max()) + 1
+        gate_limits = (max(int(gate_band[0]), int(avail.min()), lo_ok), min(int(gate_band[1]), int(avail.max())))
         if gate_limits[1] - gate_limits[0] < 1:
             reject_messages.append('Gate band outside the data array.')
             good = False
         else:
             pyDARNmusic.defineLimits(dataObj,gateLimits=gate_limits)
             if tuple(dataObj.active.metadata.get('gateLimits', ())) != tuple(gate_limits):
-                raise RuntimeError('defineLimits did not apply the gate band {}'.format(gate_limits))
+                # Reject this window rather than raise: an exception here ends the whole
+                # worker pool, and with it the run's year.
+                reject_messages.append('Gate band could not be applied.')
+                good = False
         dataObj.DS000_originalFit.metadata['auto_range_limits'] = auto_range_limits
         dataObj.DS000_originalFit.metadata['gate_band_applied'] = gate_limits
     elif auto_range_on and good:
