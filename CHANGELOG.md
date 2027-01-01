@@ -8,6 +8,13 @@ major version is `0`, breaking changes increment the **minor** version.
 
 ## [Unreleased]
 
+
+### Changed
+
+- `run_helper.get_events_and_run()` hands windows to the worker pool one at a time
+  (`chunksize=1`). With the default chunking, each processing pass ended with a single process
+  working through the last radar's chunk while the others were idle.
+
 ### Added
 
 - **Version 2.0 of the MSTID index, opt-in** (`darntids.index_v2`; new `run_music()` parameters,
