@@ -44,7 +44,9 @@ DEFAULT_SELECT = dict(
     min_group_frac=0.05,      # a group needs this share of the window's valid records
     half_width_kHz=500.0,     # records kept within this distance of the group's median
     valid_kHz=(8000.0, 20000.0),
-    geometry=None,            # optional (rsep_km, frang_km) the group must match
+    geometry=None,            # optional (rsep_km, frang_km): gate length must equal rsep_km and the
+                              # first range must sit a whole number of gates from frang_km; the
+                              # window's gate band is then shifted by that number of gates
 )
 
 
@@ -146,8 +148,10 @@ def compatible(desc, n_beams, window_s, cfg):
         return False, 'sweep {:.0f} s'.format(desc['sweep_s'])
     if desc['n_sweeps'] * desc['sweep_s'] < cfg['min_sweep_frac'] * window_s:
         return False, 'sweeps cover {:.0f} of {:.0f} s'.format(desc['n_sweeps'] * desc['sweep_s'], window_s)
-    if cfg['geometry'] is not None and (desc['rsep'], desc['frang']) != tuple(cfg['geometry']):
-        return False, 'geometry rsep {} frang {}'.format(desc['rsep'], desc['frang'])
+    if cfg['geometry'] is not None:
+        g_rsep, g_frang = cfg['geometry']
+        if desc['rsep'] != g_rsep or (desc['frang'] - g_frang) % g_rsep != 0:
+            return False, 'geometry rsep {} frang {}'.format(desc['rsep'], desc['frang'])
     return True, 'ok'
 
 
@@ -206,6 +210,13 @@ def select_stream(records_by_channel, sTime, eTime, select):
             seen.add(key)
             single.append(r)
     n_dup = len(kept) - len(single)
+    # Whole gates between this mode's first range and the reference first range (NAF, 2027-01-01):
+    # a mode starting at 225 km with 45 km gates has gate_shift +1, so the band moves down one gate
+    # to cover the same ranges.
+    gate_shift = 0
+    if cfg['geometry'] is not None:
+        gate_shift = int((desc['frang'] - cfg['geometry'][1]) // cfg['geometry'][0])
+    info.update(rsep=desc['rsep'], frang=desc['frang'], gate_shift=gate_shift)
     info.update(channel=letter, freq_kHz=round(f_med, 1), cp=desc['cp'], n_sweeps=desc['n_sweeps'],
                 tfreq_range_kHz=[round(lo, 1), round(hi, 1)], n_records=len(single),
                 n_duplicates_dropped=n_dup, dup_frac=round(n_dup / len(kept), 4) if kept else 0.0)

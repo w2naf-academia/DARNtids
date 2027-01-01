@@ -200,3 +200,12 @@ def test_one_record_per_beam_and_second_is_kept():
     kept, info = v2.select_stream({None: dup}, S, E, {'ref_band_kHz': (12300, 13300)})
     assert len(kept) == len(recs) and all(k['tfreq'] == 12800 for k in kept)
     assert info['n_duplicates_dropped'] == len(recs) and info['dup_frac'] == 0.5
+
+
+def test_first_range_a_whole_gate_off_is_accepted_and_shifted():
+    _, info = v2.select_stream({None: records(10600, frang=225)}, S, E, {'ref_band_kHz': BAND, 'geometry': (45, 180)})
+    assert info['reject'] is None and info['gate_shift'] == 1
+    _, info = v2.select_stream({None: records(10600, frang=90)}, S, E, {'ref_band_kHz': BAND, 'geometry': (45, 180)})
+    assert info['reject'] is None and info['gate_shift'] == -2
+    _, info = v2.select_stream({None: records(10600, frang=200)}, S, E, {'ref_band_kHz': BAND, 'geometry': (45, 180)})
+    assert info['reject'] == v2.NO_COMPATIBLE_MODE
