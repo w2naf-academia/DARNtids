@@ -31,6 +31,10 @@ major version is `0`, breaking changes increment the **minor** version.
   - `thin_storage=True`: the HDF5 file keeps DS000, DS001, the `nan_to_num` stage and the final
     spectrum (`active`) only.
   - Tests: `tests/test_index_v2.py`.
+  - Sweep cadence and beams per sweep are measured from each beam's revisit interval (records
+    reduced to one per beam and second), not from the records' scan flag, which some files set
+    at more than one beam per sweep while repeating every record (KAP, September and October
+    2022: read as one-beam, zero-second sweeps and rejected).
   - Mongo `v2.auto_range_terminator_fraction`: darkness within the `auto_range` box, so version
     1.0's daylight criterion can be applied to that box afterwards (`terminator_fraction` itself
     covers the whole gate band).
