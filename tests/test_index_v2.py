@@ -209,3 +209,41 @@ def test_first_range_a_whole_gate_off_is_accepted_and_shifted():
     assert info['reject'] is None and info['gate_shift'] == -2
     _, info = v2.select_stream({None: records(10600, frang=200)}, S, E, {'ref_band_kHz': BAND, 'geometry': (45, 180)})
     assert info['reject'] == v2.NO_COMPATIBLE_MODE
+
+
+def test_resample_15_km_gates_into_45_km():
+    r = records(10600, beams=1, sweep_s=60)[0]
+    r.update(rsep=15, frang=180, nrang=9,
+             slist=np.array([0, 1, 2, 3, 4, 6, 7, 8], dtype=np.int16),
+             gflg=np.array([1, 1, 0, 1, 1, 1, 0, 0], dtype=np.int8),
+             qflg=np.ones(8, dtype=np.int8),
+             p_l=np.array([10., 20., 30., 5., 5., 7., 7., 7.]),
+             v=np.array([1., 3., 100., 2., 4., 9., 9., 9.]),
+             pwr0=np.arange(9, dtype=float))
+    out = v2.resample_gates(r, 45, 180, min_gs=2)
+    # cell 0: sub-gates 0,1 are GS (2 of 3) -> kept; power = linear mean of 10 and 20 dB
+    # cell 1: sub-gates 3,4 GS -> kept; cell 2: only sub-gate 6 GS -> dropped
+    assert list(out['slist']) == [0, 1]
+    assert abs(out['p_l'][0] - 10 * np.log10((10 + 100) / 2)) < 1e-6 and abs(out['p_l'][1] - 5) < 1e-6
+    assert list(out['v']) == [2., 3.] and list(out['gflg']) == [1, 1]
+    assert out['rsep'] == 45 and out['nrang'] == 3 and list(out['pwr0']) == [1., 4., 7.]
+    assert out['_resampled_from_rsep'] == 15
+
+
+def test_resampled_window_passes_the_geometry_test():
+    recs = []
+    for r in records(10600, beams=20, sweep_s=60):
+        recs.append(dict(r, rsep=15, nrang=6, slist=np.arange(6, dtype=np.int16), gflg=np.ones(6, dtype=np.int8),
+                         qflg=np.ones(6, dtype=np.int8), p_l=np.full(6, 20.)))
+    cfg = {'ref_band_kHz': BAND, 'geometry': (45, 180)}
+    _, info = v2.select_stream({None: recs}, S, E, cfg)
+    assert info['reject'] == v2.NO_COMPATIBLE_MODE
+    kept, info = v2.select_stream({None: recs}, S, E, dict(cfg, resample=True))
+    assert info['reject'] is None and info['resampled_from_rsep'] == 15 and kept[0]['rsep'] == 45
+
+
+def test_resample_record_without_echoes():
+    r = {k: v for k, v in records(10600, beams=1)[0].items()}
+    r.update(rsep=15, frang=180, nrang=9, pwr0=np.arange(9, dtype=float))
+    out = v2.resample_gates(r, 45, 180)
+    assert 'slist' not in out and out['rsep'] == 45 and out['nrang'] == 3 and list(out['pwr0']) == [1., 4., 7.]
