@@ -191,7 +191,11 @@ def get_events_and_run(dct_list,process_level=None,new_list=False,
     if multiproc:
         if len(init_files) > 0:
             pool = multiprocessing.Pool(nprocs)
-            pool.map(run_init_file,init_files)
+            # chunksize=1: the default splits the list into ~4 chunks per process, and the list
+            # is ordered radar by radar, so each pass ended with one process working alone
+            # through the last radar's chunk (tens of minutes) while the rest sat idle. A window
+            # takes seconds, so handing them out one at a time costs nothing.
+            pool.map(run_init_file,init_files,chunksize=1)
             pool.close()
             pool.join()
     else:
