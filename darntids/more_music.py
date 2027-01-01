@@ -710,6 +710,15 @@ def run_music(radar,sTime,eTime,
         # Also start the band at the first gate whose ground-scatter-mapped range is finite on
         # every beam: near gates can have no mapped range (NaN), which makes defineLimits fail
         # (version 1.0 rejected such boxes as 'auto_range() returned NaN ranges').
+        # Shift the band by the selected mode's gate_shift (first range a whole number of gates from
+        # the reference), so it covers the same ranges in every window.
+        gate_shift = 0
+        try:
+            gate_shift = int(json.loads(getattr(dataObj, 'stream_selection_json', '{}') or '{}').get('gate_shift') or 0)
+        except Exception:
+            gate_shift = 0
+        gate_band = (int(gate_band[0]) - gate_shift, int(gate_band[1]) - gate_shift)
+        dataObj.DS000_originalFit.metadata['gate_shift'] = gate_shift
         avail = np.asarray(dataObj.DS000_originalFit.fov['gates'])
         srange = np.asarray(dataObj.DS000_originalFit.fov['slantRCenter'])
         finite_gates = avail[np.all(np.isfinite(srange[:, :len(avail)]), axis=0)]

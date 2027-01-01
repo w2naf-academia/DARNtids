@@ -44,7 +44,11 @@ DEFAULT_SELECT = dict(
     min_group_frac=0.05,      # a group needs this share of the window's valid records
     half_width_kHz=500.0,     # records kept within this distance of the group's median
     valid_kHz=(8000.0, 20000.0),
-    geometry=None,            # optional (rsep_km, frang_km) the group must match
+    resample=False,           # merge shorter gates (e.g. 15 km) into geometry's rsep before selection
+    resample_min_gs=2,        # sub-gates flagged ground scatter needed for a merged ground-scatter cell
+    geometry=None,            # optional (rsep_km, frang_km): gate length must equal rsep_km and the
+                              # first range must sit a whole number of gates from frang_km; the
+                              # window's gate band is then shifted by that number of gates
 )
 
 
@@ -82,6 +86,69 @@ def radar_beams(records):
 def _rec_time(r):
     return datetime.datetime(r['time.yr'], r['time.mo'], r['time.dy'], r['time.hr'],
                              r['time.mt'], r['time.sc'], r['time.us'])
+
+
+def resample_gates(rec, target_rsep, ref_frang, min_gs=2):
+    """Merge a record's short range gates into gates of target_rsep km (NAF, 2027-01-01: "Try
+    converting the 15 km to 45 km").
+
+    Applies when the gate length divides target_rsep and the first range sits a whole number of
+    target gates from ref_frang; otherwise the record is returned unchanged (and the geometry test
+    then rejects it). With 15 km gates from 180 km, sub-gates 3m, 3m+1 and 3m+2 cover exactly
+    45 km gate m. A merged cell is kept as ground scatter if at least min_gs of its sub-gates are
+    flagged ground scatter; its power is the linear-power mean of those sub-gates, in dB, and every
+    other fitted quantity is their mean. Per-range arrays (pwr0) are averaged in groups. The record
+    is marked '_resampled_from_rsep'.
+    """
+    rsep, frang = int(rec['rsep']), int(rec['frang'])
+    if rsep == target_rsep or target_rsep % rsep or (frang - ref_frang) % target_rsep:
+        return rec
+    k = target_rsep // rsep
+    nrang = int(rec['nrang'])
+    if 'slist' not in rec:
+        # A record with no echoes carries no per-gate arrays; only its geometry changes.
+        out = dict(rec)
+        for key, v in rec.items():
+            if isinstance(v, np.ndarray) and v.ndim == 1 and len(v) == nrang:
+                out[key] = np.asarray(v)[:(nrang // k) * k].reshape(nrang // k, k).mean(axis=1).astype(v.dtype)
+        out['rsep'] = type(rec['rsep'])(target_rsep)
+        out['nrang'] = type(rec['nrang'])(nrang // k)
+        out['_resampled_from_rsep'] = rsep
+        return out
+    slist = np.asarray(rec['slist'], dtype=int)
+    n = len(slist)
+    gflg = np.asarray(rec['gflg'])
+    per_gate = [key for key, v in rec.items() if key != 'slist' and isinstance(v, np.ndarray)
+                and v.ndim == 1 and len(v) == n]
+    per_range = [key for key, v in rec.items() if isinstance(v, np.ndarray) and v.ndim == 1
+                 and len(v) == nrang and key not in per_gate and key != 'slist']
+    out = dict(rec)
+    cells, rows = [], []
+    for m in np.unique(slist // k):
+        idx = np.where((slist // k == m) & (gflg == 1))[0]
+        if len(idx) >= min_gs:
+            cells.append(m)
+            rows.append(idx)
+    out['slist'] = np.asarray(cells, dtype=np.asarray(rec['slist']).dtype)
+    for key in per_gate:
+        v = np.asarray(rec[key])
+        if key in ('gflg', 'qflg'):
+            new = np.ones(len(cells), dtype=v.dtype)
+        elif key == 'p_l':
+            new = np.array([10 * np.log10(np.mean(10 ** (v[i] / 10.))) for i in rows], dtype=v.dtype)
+        elif np.issubdtype(v.dtype, np.integer):
+            new = np.array([int(round(np.mean(v[i]))) for i in rows], dtype=v.dtype)
+        else:
+            new = np.array([np.mean(v[i]) for i in rows], dtype=v.dtype)
+        out[key] = new
+    new_nrang = nrang // k
+    for key in per_range:
+        v = np.asarray(rec[key])[:new_nrang * k]
+        out[key] = v.reshape(new_nrang, k).mean(axis=1).astype(np.asarray(rec[key]).dtype)
+    out['rsep'] = type(rec['rsep'])(target_rsep)
+    out['nrang'] = type(rec['nrang'])(new_nrang)
+    out['_resampled_from_rsep'] = rsep
+    return out
 
 
 def frequency_groups(records, cfg):
@@ -146,8 +213,10 @@ def compatible(desc, n_beams, window_s, cfg):
         return False, 'sweep {:.0f} s'.format(desc['sweep_s'])
     if desc['n_sweeps'] * desc['sweep_s'] < cfg['min_sweep_frac'] * window_s:
         return False, 'sweeps cover {:.0f} of {:.0f} s'.format(desc['n_sweeps'] * desc['sweep_s'], window_s)
-    if cfg['geometry'] is not None and (desc['rsep'], desc['frang']) != tuple(cfg['geometry']):
-        return False, 'geometry rsep {} frang {}'.format(desc['rsep'], desc['frang'])
+    if cfg['geometry'] is not None:
+        g_rsep, g_frang = cfg['geometry']
+        if desc['rsep'] != g_rsep or (desc['frang'] - g_frang) % g_rsep != 0:
+            return False, 'geometry rsep {} frang {}'.format(desc['rsep'], desc['frang'])
     return True, 'ok'
 
 
@@ -166,6 +235,10 @@ def select_stream(records_by_channel, sTime, eTime, select):
     cfg = dict(DEFAULT_SELECT, **(select or {}))
     if cfg['ref_band_kHz'] is None:
         raise ValueError('stream selection needs ref_band_kHz')
+    if cfg['resample'] and cfg['geometry'] is not None:
+        g_rsep, g_frang = cfg['geometry']
+        records_by_channel = {ch: [resample_gates(r, g_rsep, g_frang, cfg['resample_min_gs']) for r in recs]
+                              for ch, recs in records_by_channel.items()}
     allrecs = [r for recs in records_by_channel.values() for r in recs]
     info = dict(candidates=[], channel=None, freq_kHz=None, cp=None, n_sweeps=None,
                 tfreq_range_kHz=None, reject=None)
@@ -206,6 +279,15 @@ def select_stream(records_by_channel, sTime, eTime, select):
             seen.add(key)
             single.append(r)
     n_dup = len(kept) - len(single)
+    # Whole gates between this mode's first range and the reference first range (NAF, 2027-01-01):
+    # a mode starting at 225 km with 45 km gates has gate_shift +1, so the band moves down one gate
+    # to cover the same ranges.
+    gate_shift = 0
+    if cfg['geometry'] is not None:
+        gate_shift = int((desc['frang'] - cfg['geometry'][1]) // cfg['geometry'][0])
+    resampled = sorted({r.get('_resampled_from_rsep') for r in grecs if r.get('_resampled_from_rsep')})
+    info.update(rsep=desc['rsep'], frang=desc['frang'], gate_shift=gate_shift,
+                resampled_from_rsep=resampled[0] if resampled else None)
     info.update(channel=letter, freq_kHz=round(f_med, 1), cp=desc['cp'], n_sweeps=desc['n_sweeps'],
                 tfreq_range_kHz=[round(lo, 1), round(hi, 1)], n_records=len(single),
                 n_duplicates_dropped=n_dup, dup_frac=round(n_dup / len(kept), 4) if kept else 0.0)

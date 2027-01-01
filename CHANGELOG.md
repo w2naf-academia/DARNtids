@@ -50,6 +50,16 @@ major version is `0`, breaking changes increment the **minor** version.
     `n_duplicates_dropped` and `dup_frac` in the selection record. Some files hold two records per
     beam a fraction of a second apart (KAP in September 2013, 2020 and 2022), which otherwise
     interleave into a jagged series (NAF's decision, 2027-01-01).
+  - The geometry requirement accepts a first range a whole number of gates from the reference
+    (45 km gates starting at 225, 360 or 90 km, not only 180 km) and shifts that window's gate band
+    by the same number of gates (`gate_shift` in the selection record and DS000 metadata), so the
+    band covers the same ranges (NAF's decision, 2027-01-01; PGR and SAS 2010-2012 and 2015, BKS
+    2011 had been rejected).
+  - `select['resample']`: records with gates shorter than the geometry's (15 km pcodescan and
+    pcodesound) are merged into its 45 km gates before selection: three 15 km sub-gates per cell,
+    kept as ground scatter if at least `resample_min_gs` (2) are, power averaged in linear units,
+    other fitted quantities averaged; per-range arrays averaged; `resampled_from_rsep` recorded
+    (NAF, 2027-01-01: "Try converting the 15 km to 45 km").
   - Mongo `v2.auto_range_terminator_fraction`: darkness within the `auto_range` box, so version
     1.0's daylight criterion can be applied to that box afterwards (`terminator_fraction` itself
     covers the whole gate band).
