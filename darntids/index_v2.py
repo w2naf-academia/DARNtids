@@ -119,9 +119,9 @@ def describe_group(recs):
              n_sweeps=0, sweep_s=np.nan, beams_per_sweep=0.0)
     times = {}
     for r in recs:
-        # Rounded to the second: repeated records can differ by microseconds (KAP 2022).
+        # Truncated to the second: repeated records can differ by microseconds (KAP 2022).
         times.setdefault(int(r['bmnum']), set()).add(
-            round((_rec_time(r) - datetime.datetime(1970, 1, 1)).total_seconds()))
+            int((_rec_time(r).replace(microsecond=0) - datetime.datetime(1970, 1, 1)).total_seconds()))
     counts = {b: len(t) for b, t in times.items()}
     if not counts:
         return d
@@ -195,9 +195,21 @@ def select_stream(records_by_channel, sTime, eTime, select):
     lo, hi = f_med - cfg['half_width_kHz'], f_med + cfg['half_width_kHz']
     kept = [r for r in records_by_channel[letter] if lo <= r['tfreq'] <= hi]
     kept.sort(key=_rec_time)
+    # One record per beam and second (the first). Some files hold two records per beam a fraction
+    # of a second apart, at slightly different frequencies and both labeled channel 0 (KAP in
+    # September 2013, 2020 and 2022); merged, they interleave into a jagged series. NAF,
+    # 2027-01-01: keep the first and record how many were dropped.
+    seen, single = set(), []
+    for r in kept:
+        key = (int(r['bmnum']), r['time.yr'], r['time.mo'], r['time.dy'], r['time.hr'], r['time.mt'], r['time.sc'])
+        if key not in seen:
+            seen.add(key)
+            single.append(r)
+    n_dup = len(kept) - len(single)
     info.update(channel=letter, freq_kHz=round(f_med, 1), cp=desc['cp'], n_sweeps=desc['n_sweeps'],
-                tfreq_range_kHz=[round(lo, 1), round(hi, 1)], n_records=len(kept))
-    return kept, info
+                tfreq_range_kHz=[round(lo, 1), round(hi, 1)], n_records=len(single),
+                n_duplicates_dropped=n_dup, dup_frac=round(n_dup / len(kept), 4) if kept else 0.0)
+    return single, info
 
 
 def load_selected(radar, sTime, eTime, data_dir, fit_sfx, select):
