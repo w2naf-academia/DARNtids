@@ -39,7 +39,8 @@ DEFAULT_SELECT = dict(
     min_beam_frac=0.75,       # sweep must cover this share of the radar's beams
     max_sweep_s=120.0,        # longest acceptable nominal sweep
     sweep_tol_s=5.0,          # measured sweeps run a little long (themisscan: 120.002 s)
-    min_sweep_frac=0.75,      # sweeps x sweep length must cover this share of the window
+    min_sweep_frac=0.75,      # the group's records must span this share of the window ...
+    max_gap_s=600.0,          # ... with no gap longer than this (the data-quality test's 10 min)
     freq_gap_kHz=1000.0,      # frequency groups split where sorted frequencies jump by more
     min_group_frac=0.05,      # a group needs this share of the window's valid records
     half_width_kHz=500.0,     # records kept within this distance of the group's median
@@ -183,7 +184,7 @@ def describe_group(recs):
     d = dict(n_records=len(recs), cp=int(Counter(int(r['cp']) for r in recs).most_common(1)[0][0]),
              rsep=int(Counter(r['rsep'] for r in recs).most_common(1)[0][0]),
              frang=int(Counter(r['frang'] for r in recs).most_common(1)[0][0]),
-             n_sweeps=0, sweep_s=np.nan, beams_per_sweep=0.0)
+             n_sweeps=0, sweep_s=np.nan, beams_per_sweep=0.0, span_s=0.0, max_gap_s=np.nan)
     times = {}
     for r in recs:
         # Truncated to the second: repeated records can differ by microseconds (KAP 2022).
@@ -200,6 +201,14 @@ def describe_group(recs):
     d['sweep_s'] = float(np.median(revisit))
     d['n_sweeps'] = int(np.median([counts[b] for b in swept]))
     d['beams_per_sweep'] = float(len(swept))
+    # Span and largest gap of the group's records (any beam), for the coverage test: a group
+    # interleaved with another frequency (icescan: two sweeps here, one there) is sampled with
+    # short regular holes and still covers the window; one that runs for only part of the window
+    # (a frequency switch) does not.
+    allt = np.array(sorted(set().union(*times.values())), dtype=float)
+    if len(allt) >= 2:
+        d['span_s'] = float(allt[-1] - allt[0])
+        d['max_gap_s'] = float(np.max(np.diff(allt)))
     return d
 
 
@@ -211,8 +220,12 @@ def compatible(desc, n_beams, window_s, cfg):
         return False, 'beams per sweep {:.0f} of {}'.format(desc['beams_per_sweep'], n_beams)
     if desc['sweep_s'] > cfg['max_sweep_s'] + cfg['sweep_tol_s']:
         return False, 'sweep {:.0f} s'.format(desc['sweep_s'])
-    if desc['n_sweeps'] * desc['sweep_s'] < cfg['min_sweep_frac'] * window_s:
-        return False, 'sweeps cover {:.0f} of {:.0f} s'.format(desc['n_sweeps'] * desc['sweep_s'], window_s)
+    # Coverage (NAF, 2027-01-02): the records span at least min_sweep_frac of the window with no gap
+    # longer than max_gap_s. (Until then: n_sweeps x sweep_s, which undercounted interleaved modes.)
+    if desc['span_s'] < cfg['min_sweep_frac'] * window_s:
+        return False, 'span {:.0f} of {:.0f} s'.format(desc['span_s'], window_s)
+    if not np.isfinite(desc['max_gap_s']) or desc['max_gap_s'] > cfg['max_gap_s']:
+        return False, 'gap {:.0f} s'.format(desc['max_gap_s'])
     if cfg['geometry'] is not None:
         g_rsep, g_frang = cfg['geometry']
         if desc['rsep'] != g_rsep or (desc['frang'] - g_frang) % g_rsep != 0:

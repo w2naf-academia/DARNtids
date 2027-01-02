@@ -60,6 +60,10 @@ major version is `0`, breaking changes increment the **minor** version.
     kept as ground scatter if at least `resample_min_gs` (2) are, power averaged in linear units,
     other fitted quantities averaged; per-range arrays averaged; `resampled_from_rsep` recorded
     (NAF, 2027-01-01: "Try converting the 15 km to 45 km").
+  - Coverage in the compatibility test is the span of the group's records (at least 75% of the
+    window) with no gap longer than `max_gap_s` (600 s), in place of sweeps x sweep length, which
+    undercounted modes interleaving two frequencies (icescan at GBR and KAP, 2013-2015). `span_s`
+    and `max_gap_s` are recorded per candidate (NAF's decision, 2027-01-02).
   - Mongo `v2.auto_range_terminator_fraction`: darkness within the `auto_range` box, so version
     1.0's daylight criterion can be applied to that box afterwards (`terminator_fraction` itself
     covers the whole gate band).

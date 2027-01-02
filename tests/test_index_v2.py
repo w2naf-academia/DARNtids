@@ -70,7 +70,7 @@ def test_mid_window_frequency_switch_is_rejected():
     by = {None: records(10500, stop=mid) + records(14700, start=mid)}
     recs, info = v2.select_stream(by, S, E, {'ref_band_kHz': BAND})
     assert info['reject'] == v2.NO_COMPATIBLE_MODE
-    assert all('sweeps cover' in c['reason'] for c in info['candidates'])
+    assert all(c['reason'].startswith('span') for c in info['candidates'])
 
 
 def test_geometry_requirement():
@@ -247,3 +247,20 @@ def test_resample_record_without_echoes():
     r.update(rsep=15, frang=180, nrang=9, pwr0=np.arange(9, dtype=float))
     out = v2.resample_gates(r, 45, 180)
     assert 'slist' not in out and out['rsep'] == 45 and out['nrang'] == 3 and list(out['pwr0']) == [1., 4., 7.]
+
+
+def test_interleaved_frequencies_cover_the_window():
+    # icescan-like: two sweeps at 14.2 MHz, one at 10.4 MHz, repeating, 60 s per sweep
+    recs = records([14200, 14200, 10400], beams=16, sweep_s=60, alternate=True)
+    _, info = v2.select_stream({None: recs}, S, E, {'ref_band_kHz': (10200, 11200)})
+    c = {round(x['freq_kHz']): x for x in info['candidates']}
+    assert c[10400]['usable'] is False and c[10400]['reason'].startswith('sweep')   # 180 s revisit
+    assert c[14200]['usable'] is True                                                # holes of 60 s only
+    assert info['freq_kHz'] == 14200
+
+
+def test_long_gap_rejects_a_group():
+    mid = S + datetime.timedelta(minutes=50)
+    recs = records(10600, stop=mid) + records(10600, start=mid + datetime.timedelta(minutes=15))
+    _, info = v2.select_stream({None: recs}, S, E, {'ref_band_kHz': BAND})
+    assert info['reject'] == v2.NO_COMPATIBLE_MODE and info['candidates'][0]['reason'].startswith('gap')
